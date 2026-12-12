@@ -810,7 +810,7 @@ async def build_evidence_bundle(
         len(results),
     )
 
-    # Collect candidate URLs and drop unsupported schemes (e.g., exa://)
+    # Collect candidate URLs and drop unsupported (non-http) schemes
     urls_all = [
         (_item_get(d, "url", "") or "").strip()
         for d in docs

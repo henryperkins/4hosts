@@ -87,7 +87,6 @@ def verify_api_keys():
         "BRAVE_SEARCH_API_KEY": os.getenv("BRAVE_SEARCH_API_KEY"),
         "GOOGLE_CSE_API_KEY": os.getenv("GOOGLE_CSE_API_KEY"),
         "GOOGLE_CSE_CX": os.getenv("GOOGLE_CSE_CX"),
-        "EXA_API_KEY": os.getenv("EXA_API_KEY"),
         "AZURE_OPENAI_API_KEY": os.getenv("AZURE_OPENAI_API_KEY"),
     }
 
@@ -104,7 +103,6 @@ def verify_api_keys():
     flags = {
         "SEARCH_DISABLE_BRAVE": os.getenv("SEARCH_DISABLE_BRAVE", "0"),
         "SEARCH_DISABLE_GOOGLE": os.getenv("SEARCH_DISABLE_GOOGLE", "0"),
-        "SEARCH_DISABLE_EXA": os.getenv("SEARCH_DISABLE_EXA", "0"),
         "SEARCH_USE_PRIORITY_MODE": os.getenv("SEARCH_USE_PRIORITY_MODE", "0"),
     }
 

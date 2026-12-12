@@ -116,9 +116,6 @@ def extract_key_insights_from_result(data: Dict[str, Any], max_items: int = 3) -
     raw_data = data.get("raw_data") if isinstance(data, dict) else None
     if isinstance(raw_data, dict):
         _add_candidates(raw_data.get("highlights") or [])
-        exa_meta = raw_data.get("exa")
-        if isinstance(exa_meta, dict):
-            _add_candidates(exa_meta.get("highlights") or [])
         _add_candidates(raw_data.get("sections") or [])
 
     _add_candidates(data.get("sections") or [])

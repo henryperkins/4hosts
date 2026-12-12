@@ -146,7 +146,7 @@ def merge_supplemental_sources(
     original_query: str
 ) -> List[Dict[str, Any]]:
     """
-    Merge supplemental sources (e.g., from Exa) with base results,
+    Merge supplemental sources with base results,
     avoiding duplicates by canonical URL.
 
     Args:
@@ -195,7 +195,7 @@ def build_supplemental_source(
     Returns:
         Synthetic source dictionary
     """
-    pseudo_url = f"exa://research/{quote_plus(original_query[:80])}"
+    pseudo_url = f"research://synthesis/{quote_plus(original_query[:80])}"
 
     content_lines = [f"Summary: {summary.strip()}"]
     if supplemental_sources:

@@ -11,7 +11,6 @@ import time
 from collections import defaultdict, deque, OrderedDict
 from datetime import datetime
 from typing import Any, Awaitable, Dict, List, Optional, Tuple, Set
-from urllib.parse import quote_plus
 
 # Third-party imports
 from dataclasses import dataclass, field
@@ -30,9 +29,8 @@ from models.paradigms import normalize_to_internal_code
 from services.agentic_process import run_followups
 from services.cache import cache_manager
 from services.credibility import analyze_source_credibility_batch, get_source_credibility
-from services.exa_research import exa_research_client
 from services.llm_client import llm_client
-from services.paradigm_search import get_search_strategy, SearchContext, get_paradigm_focus
+from services.paradigm_search import get_search_strategy, SearchContext
 from services.query_planning import PlannerConfig, build_planner_config
 from services.query_planning.planning_utils import (
     BudgetAwarePlanner,
@@ -61,7 +59,7 @@ from utils.cost_attribution import attribute_search_costs
 from utils.evidence_utils import deduplicate_evidence_quotes, deduplicate_evidence_matches
 from utils.retry import instrumented_retry
 from utils.type_coercion import as_int
-from utils.url_utils import extract_domain, canonicalize_url, is_valid_url
+from utils.url_utils import extract_domain, canonicalize_url
 from utils.source_normalization import normalize_source_fields, compute_category_distribution, extract_dedup_metrics, dedupe_by_url
 from utils.date_utils import get_current_utc, get_current_iso
 from utils.token_budget import select_items_within_budget, compute_budget_plan
@@ -1275,15 +1273,6 @@ class ResearchOrchestrator(UnifiedResearchOrchestrator):
                 processed_results.setdefault("metadata", {})["agent_loop"] = agent_loop_metrics
         except Exception:
             pass
-
-        await self._augment_with_exa_research(
-            processed_results,
-            classification,
-            context_engineered,
-            user_context,
-            progress_callback,
-            research_id,
-        )
 
         # Check for cancellation before deep research
         # Check cancellation inline
@@ -3226,306 +3215,6 @@ class ResearchOrchestrator(UnifiedResearchOrchestrator):
             },
             "contradictions": {"count": 0, "examples": []},
         }
-
-    async def _augment_with_exa_research(
-        self,
-        processed_results: Dict[str, Any],
-        classification: ClassificationResultSchema,
-        context_engineered: ContextEngineeredQuerySchema,
-        user_context: Any,
-        progress_callback: Optional[Any],
-        research_id: Optional[str],
-    ) -> None:
-        """Run Exa research to supplement search results when configured."""
-
-        if not _getenv_bool("ENABLE_EXA_RESEARCH_SUPPLEMENT", True):
-            return
-
-        if not exa_research_client.is_configured():
-            return
-
-        results = processed_results.get("results", []) or []
-        if not results:
-            return
-
-        # Collect highlights from any available results (prioritizing Brave, but falling back to others)
-        highlights: List[Dict[str, str]] = []
-
-        # First try to get Brave results
-        brave_highlights: List[Dict[str, str]] = []
-        for res in results:
-            try:
-                source_name = (getattr(res, "source", "") or "").lower()
-                if not source_name and hasattr(res, "source_api"):
-                    source_name = (getattr(res, "source_api", "") or "").lower()
-            except Exception:
-                source_name = ""
-            if "brave" in source_name:
-                brave_highlights.append(
-                    {
-                        "title": str(getattr(res, "title", "") or ""),
-                        "url": str(getattr(res, "url", "") or ""),
-                        "snippet": str(getattr(res, "snippet", "") or getattr(res, "content", "") or ""),
-                    }
-                )
-
-        # Use Brave results if available, otherwise fall back to any high-quality results
-        if brave_highlights:
-            highlights = brave_highlights
-        else:
-            # Fall back to any available results (e.g., Google, academic sources, or Exa's own web results)
-            for res in results[:10]:  # Take top 10 results as highlights
-                try:
-                    url = str(getattr(res, "url", "") or "")
-                    # Skip pseudo URLs and invalid URLs
-                    if url and not url.startswith("exa://") and is_valid_url(url):
-                        highlights.append(
-                            {
-                                "title": str(getattr(res, "title", "") or ""),
-                                "url": url,
-                                "snippet": str(getattr(res, "snippet", "") or getattr(res, "content", "") or ""),
-                            }
-                        )
-                except Exception:
-                    continue
-
-        if not highlights:
-            return
-
-        primary_paradigm = getattr(classification, "primary_paradigm", None)
-        focus = get_paradigm_focus(primary_paradigm)
-
-        original_query = getattr(context_engineered, "original_query", "") or getattr(user_context, "query", "")
-        if not original_query:
-            original_query = getattr(classification, "query", "")
-
-        if not original_query:
-            return
-
-        if progress_callback and research_id:
-            try:
-                await progress_callback.update_progress(
-                    research_id,
-                    phase="analysis",
-                    message="Running supplemental Exa research",
-                )
-            except Exception:
-                pass
-
-        # Dedupe and budget highlights (from Brave or fallback sources) before sending to EXA
-        try:
-            highlights_dedup = dedupe_by_url(highlights)  # Use the highlights list we built (Brave or fallback)
-        except Exception as exc:
-            logger.warning(
-                "exa.dedupe_failed",
-                research_id=research_id,
-                phase="analysis",
-                provider="exa",
-                error=str(exc),
-                highlight_count=len(highlights),
-            )
-            highlights_dedup = list(highlights)
-        try:
-            exa_total = _getenv_int("EXA_HIGHLIGHTS_BUDGET_TOKENS", 4000, min_value=500, max_value=20000)
-            exa_plan = compute_budget_plan(exa_total)
-            exa_budget = int(exa_plan.get("knowledge", int(exa_total * 0.70)))
-        except Exception as exc:
-            logger.warning(
-                "exa.budget_plan_failed",
-                research_id=research_id,
-                phase="analysis",
-                provider="exa",
-                error=str(exc),
-                budget_tokens=4000,
-            )
-            exa_budget = 3000
-        try:
-            highlights_budgeted, _u, _d = select_items_within_budget(
-                highlights_dedup,
-                max_tokens=exa_budget,
-            )
-        except Exception as exc:
-            logger.warning(
-                "exa.highlight_selection_failed",
-                research_id=research_id,
-                phase="analysis",
-                provider="exa",
-                error=str(exc),
-                highlight_count=len(highlights_dedup),
-                budget_tokens=exa_budget,
-            )
-            highlights_budgeted = highlights_dedup
-
-        exa_output = await exa_research_client.supplement_with_research(
-            original_query,
-            highlights_budgeted,
-            focus=focus,
-        )
-
-        if not exa_output or not exa_output.summary:
-            return
-
-        supplemental_sources = [src for src in exa_output.supplemental_sources if src.get("url")]
-        citations = [cite for cite in exa_output.citations if cite.get("url")]
-
-        # Create the main Exa research synthesis result with proper HTTPS anchor
-        # Use the first citation URL if available, otherwise generate a research store URL
-        anchor_url = None
-        if citations and citations[0].get("url"):
-            anchor_url = citations[0].get("url")
-        elif supplemental_sources and supplemental_sources[0].get("url"):
-            anchor_url = supplemental_sources[0].get("url")
-        else:
-            # Fall back to generating a research store URL
-            anchor_url = f"https://research.fourhosts.ai/synthesis/{quote_plus(original_query[:80])}"
-
-        # Build content for the synthesis result
-        content_lines = [f"Summary: {exa_output.summary.strip()}"]
-        if exa_output.key_findings:
-            content_lines.append("Key Findings:")
-            content_lines.extend([f"- {finding}" for finding in exa_output.key_findings])
-        if supplemental_sources:
-            content_lines.append("Supplemental Sources:")
-            for src in supplemental_sources[:5]:
-                title = src.get("title") or src.get("url")
-                content_lines.append(f"* {title} ({src.get('url')})")
-        if citations:
-            content_lines.append("Citations:")
-            for cite in citations[:5]:
-                label = cite.get("title") or cite.get("url")
-                note = cite.get("note")
-                if note:
-                    content_lines.append(f"* {label} ({cite.get('url')}) — {note}")
-                else:
-                    content_lines.append(f"* {label} ({cite.get('url')})")
-
-        # Create the main synthesis result with proper HTTPS URL
-        supplement = SearchResult(
-            title="Exa Research Synthesis",
-            url=anchor_url,
-            snippet=exa_output.summary[:280],
-            source="exa_research",
-            content="\n".join(content_lines),
-            relevance_score=0.85,
-            credibility_score=0.65,
-            raw_data={
-                "key_findings": exa_output.key_findings,
-                "supplemental_sources": supplemental_sources,
-                "citations": citations,
-                "focus": focus,
-                "exa_synthesis_id": f"exa://research/{quote_plus(original_query[:80])}",  # Keep as metadata reference
-            },
-            result_type="research",
-        )
-
-        # Prepend the synthesis result
-        processed_results["results"].insert(0, supplement)
-
-        # Convert supplemental sources and citations into normalized SearchResult entries
-        new_results = []
-
-        # Add supplemental sources as SearchResult entries
-        for src in supplemental_sources:
-            url = src.get("url")
-            if url and is_valid_url(url):
-                # Check if URL already exists in results to avoid duplicates
-                canonical = canonicalize_url(url)
-                already_exists = False
-                for existing_res in processed_results["results"]:
-                    try:
-                        existing_url = getattr(existing_res, "url", "") or ""
-                        if canonicalize_url(existing_url) == canonical:
-                            already_exists = True
-                            break
-                    except Exception:
-                        continue
-
-                if not already_exists:
-                    new_result = SearchResult(
-                        title=src.get("title", "Untitled"),
-                        url=url,
-                        snippet=src.get("snippet", ""),
-                        source="exa_supplemental",
-                        relevance_score=0.75,
-                        credibility_score=0.60,
-                        raw_data={
-                            "from_exa_research": True,
-                            "source_type": "supplemental",
-                        },
-                        result_type="web",
-                    )
-                    new_results.append(new_result)
-
-        # Add citations as SearchResult entries (with higher credibility)
-        for cite in citations:
-            url = cite.get("url")
-            if url and is_valid_url(url):
-                # Check if URL already exists
-                canonical = canonicalize_url(url)
-                already_exists = False
-                for existing_res in processed_results["results"]:
-                    try:
-                        existing_url = getattr(existing_res, "url", "") or ""
-                        if canonicalize_url(existing_url) == canonical:
-                            already_exists = True
-                            break
-                    except Exception:
-                        continue
-
-                if not already_exists:
-                    new_result = SearchResult(
-                        title=cite.get("title", "Untitled Citation"),
-                        url=url,
-                        snippet=cite.get("note", ""),
-                        source="exa_citation",
-                        relevance_score=0.80,
-                        credibility_score=0.70,
-                        raw_data={
-                            "from_exa_research": True,
-                            "source_type": "citation",
-                            "note": cite.get("note", ""),
-                        },
-                        result_type="web",
-                    )
-                    new_results.append(new_result)
-
-        # Append the new results to the existing results list
-        if new_results:
-            processed_results["results"].extend(new_results)
-
-        metadata = processed_results.setdefault("metadata", {})
-        metadata["exa_research"] = {
-            "summary": exa_output.summary,
-            "key_findings": exa_output.key_findings,
-            "supplemental_sources": supplemental_sources,
-            "citations": citations,
-        }
-        metadata.setdefault("apis_used", [])
-        try:
-            apis = set(metadata.get("apis_used", []) or [])
-            apis.add("exa_research")
-            metadata["apis_used"] = list(apis)
-        except Exception:
-            metadata["apis_used"] = list({"exa_research"})
-
-        try:
-            sources_used = set(processed_results.get("sources_used", []) or [])
-            sources_used.add("exa_research")
-            processed_results["sources_used"] = list(sources_used)
-        except Exception:
-            processed_results["sources_used"] = ["exa_research"]
-
-        if progress_callback and research_id:
-            try:
-                await progress_callback.update_progress(
-                    research_id,
-                    phase="analysis",
-                    message="Exa research augmentation complete",
-                )
-            except Exception:
-                pass
-
-
 
     async def _perform_search(
         self,

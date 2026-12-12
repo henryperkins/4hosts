@@ -1419,116 +1419,6 @@ class GoogleCustomSearchAPI(BaseSearchAPI):
 
 
 # --------------------------------------------------------------------------- #
-#                               ExaSearchAPI                                   #
-# --------------------------------------------------------------------------- #
-
-class ExaSearchAPI(BaseSearchAPI):
-    """Exa.ai web search provider.
-
-    Implements BaseSearchAPI.search() using Exa REST API and the shared
-    resiliency/rate limiting stack in this module.
-    """
-
-    def __init__(self, api_key: str, base_url: str | None = None):
-        super().__init__(api_key, rate=60)
-        self.base = (base_url or os.getenv("EXA_BASE_URL") or "https://api.exa.ai").rstrip("/")
-        self._search_path = "/search"
-
-    @with_circuit_breaker("exa_search", failure_threshold=3, recovery_timeout=30)
-    @get_api_retry_decorator()
-    async def search(self, query: str, cfg: SearchConfig) -> List[SearchResult]:
-        await self.rate.wait()
-        q_limit = int(os.getenv("SEARCH_PROVIDER_Q_LIMIT", "400"))
-        payload: Dict[str, Any] = {
-            "query": _safe_truncate_query(self.qopt.optimize_query(query), q_limit),
-            "num_results": min(cfg.max_results, 10),
-        }
-
-        if cfg.authority_whitelist:
-            payload["include_domains"] = list(cfg.authority_whitelist)
-        if cfg.authority_blacklist:
-            payload["exclude_domains"] = list(cfg.authority_blacklist)
-
-        # Request snippet-friendly highlights by default; allow opt-out via env.
-        if os.getenv("EXA_INCLUDE_HIGHLIGHTS", "1").lower() in {"1", "true", "yes"}:
-            payload["highlights"] = True
-
-        # Optional: include full text in results
-        if os.getenv("EXA_INCLUDE_TEXT", "0").lower() in {"1", "true", "yes"}:
-            payload["text"] = True
-
-        headers = {
-            "x-api-key": self.api_key,
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        }
-        timeout = aiohttp.ClientTimeout(total=float(os.getenv("EXA_TIMEOUT_SEC", "15")))
-
-        async with self._sess().post(f"{self.base}{self._search_path}", headers=headers, json=payload, timeout=timeout) as r:
-            if r.status == 429:
-                # Let manager apply cooldown via RateLimitedError bubbling
-                raise RateLimitedError()
-            if r.status >= 500:
-                # Trigger tenacity retry on server errors
-                raise aiohttp.ClientError(f"Exa {r.status}")
-            if r.status != 200:
-                return []
-            try:
-                data = await r.json()
-            except Exception:
-                # Unexpected body
-                return []
-
-        items = (data or {}).get("results", []) or []
-        results: List[SearchResult] = []
-        for it in items:
-            # Highlights list -> choose first for snippet, preserve all in raw_data
-            raw_highlights = it.get("highlights")
-            if isinstance(raw_highlights, list):
-                highlights = raw_highlights
-            elif isinstance(raw_highlights, dict):
-                highlights = list(raw_highlights.get("values", []))
-            else:
-                highlights = []
-            highlight_scores = it.get("highlightScores")
-            if highlight_scores is None:
-                highlight_scores = it.get("highlight_scores")
-
-            published_raw = it.get("publishedDate") or it.get("published_date")
-            parsed_date = (
-                safe_parse_date(published_raw)
-                if isinstance(published_raw, str)
-                else None
-            )
-            res = SearchResult(
-                title=it.get("title") or "",
-                url=it.get("url") or "",
-                snippet=(highlights[0] if highlights else ""),
-                source="exa",
-                published_date=parsed_date,
-                author=(it.get("author") or None),
-                raw_data={
-                    "exa": {
-                        "id": it.get("id"),
-                        "score": it.get("score"),
-                        "highlights": highlights,
-                        "highlight_scores": highlight_scores,
-                        "image": it.get("image"),
-                        "favicon": it.get("favicon"),
-                    }
-                },
-            )
-            # Optional: include page text if returned
-            if os.getenv("EXA_INCLUDE_TEXT", "0").lower() in {"1", "true", "yes"}:
-                txt = it.get("text")
-                if isinstance(txt, str) and txt.strip():
-                    res.content = txt[: int(os.getenv("SEARCH_HTML_MAX_CHARS", "250000"))]
-            ensure_snippet_content(res)
-            results.append(res)
-        return self.rfilter.filter(results, query, cfg)
-
-
-# --------------------------------------------------------------------------- #
 #                              ArxivAPI                                       #
 # --------------------------------------------------------------------------- #
 
@@ -2747,13 +2637,6 @@ def create_search_manager() -> SearchAPIManager:
     g_cx = os.getenv("GOOGLE_CSE_CX") or os.getenv("GOOGLE_SEARCH_ENGINE_ID")
     if g_key and g_cx and os.getenv("SEARCH_DISABLE_GOOGLE", "0") not in {"1", "true", "yes"}:
         mgr.add_api("google_cse", GoogleCustomSearchAPI(g_key, g_cx), is_fallback=True)
-
-    # Exa provider (configurable as primary or fallback)
-    exa_key = os.getenv("EXA_API_KEY")
-    if exa_key and os.getenv("SEARCH_DISABLE_EXA", "0").lower() not in {"1", "true", "yes"}:
-        exa_api = ExaSearchAPI(exa_key, base_url=os.getenv("EXA_BASE_URL"))
-        exa_primary = os.getenv("EXA_SEARCH_AS_PRIMARY", "0").lower() in {"1", "true", "yes"}
-        mgr.add_api("exa", exa_api, is_primary=exa_primary, is_fallback=not exa_primary)
 
     # Academic/open providers
     if os.getenv("SEARCH_DISABLE_ARXIV", "0") not in {"1", "true", "yes"}:
