@@ -23,7 +23,6 @@ class TestCostMonitor:
         expected_costs = {
             "google": 0.005,
             "brave": 0.0,
-            "exa": 0.005,
         }
 
         for api, expected_cost in expected_costs.items():
@@ -41,7 +40,7 @@ class TestCostMonitor:
         # Track multiple calls
         cost1 = asyncio.run(cost_monitor.track_search_cost("google", 1))
         cost2 = asyncio.run(cost_monitor.track_search_cost("google", 3))
-        cost3 = asyncio.run(cost_monitor.track_search_cost("exa", 2))
+        cost3 = asyncio.run(cost_monitor.track_search_cost("google", 2))
 
         assert cost1 == 0.005  # 1 call * $0.005
         assert cost2 == 0.015  # 3 calls * $0.005
@@ -51,11 +50,9 @@ class TestCostMonitor:
         """Test cost calculation across different APIs."""
         google_cost = asyncio.run(cost_monitor.track_search_cost("google", 1))
         brave_cost = asyncio.run(cost_monitor.track_search_cost("brave", 1))
-        exa_cost = asyncio.run(cost_monitor.track_search_cost("exa", 1))
 
         assert google_cost == 0.005
         assert brave_cost == 0.0  # Brave is free
-        assert exa_cost == 0.005
 
     def test_cost_calculation_unknown_api(self, cost_monitor: CostMonitor):
         """Test cost calculation for unknown API (should default to 0)."""
@@ -106,7 +103,7 @@ class TestCostMonitor:
             # Setup mock response
             mock_cache_manager.get_daily_api_costs = AsyncMock(return_value={
                 "google": {"cost": 0.025, "calls": 5},
-                "exa": {"cost": 0.010, "calls": 2}
+                "brave": {"cost": 0.0, "calls": 2}
             })
 
             # Get daily costs
@@ -115,7 +112,7 @@ class TestCostMonitor:
             # Verify structure
             assert isinstance(result, dict)
             assert "google" in result
-            assert "exa" in result
+            assert "brave" in result
             assert "cost" in result["google"]
             assert "calls" in result["google"]
 

@@ -10,14 +10,6 @@
 # ============================================================================
 
 # Reusable env anchors
-x-backend-exa-env: &backend-exa-env
-  EXA_API_KEY: ${EXA_API_KEY:-}
-  SEARCH_DISABLE_EXA: ${SEARCH_DISABLE_EXA:-0}
-  EXA_INCLUDE_TEXT: ${EXA_INCLUDE_TEXT:-0}
-  EXA_SEARCH_AS_PRIMARY: ${EXA_SEARCH_AS_PRIMARY:-0}
-  EXA_BASE_URL: ${EXA_BASE_URL:-https://api.exa.ai}
-  EXA_TIMEOUT_SEC: ${EXA_TIMEOUT_SEC:-15}
-
 # Optional: Unified Query Planner knobs (safe to leave unset)
 x-backend-planner-env: &backend-planner-env
   UNIFIED_QUERY_MAX_VARIATIONS: ${UNIFIED_QUERY_MAX_VARIATIONS:-}
@@ -179,8 +171,8 @@ services:
       AZURE_AI_ENABLE_WEB_SEARCH: ${AZURE_AI_ENABLE_WEB_SEARCH:-false}
       AZURE_AI_ENABLE_CODE_INTERPRETER: ${AZURE_AI_ENABLE_CODE_INTERPRETER:-false}
 
-      # Exa and Planner env from anchors
-      <<: [*backend-exa-env, *backend-planner-env]
+      # Planner env from anchor
+      <<: *backend-planner-env
 
       # Feature flags
       ENABLE_QUERY_LLM: ${ENABLE_QUERY_LLM:-1}

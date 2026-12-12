@@ -17,7 +17,7 @@ def test_compute_paradigm_alignment_unknown_paradigm():
 def test_extract_key_insights_prefers_provider_highlights():
     data = {
         "raw_data": {
-            "exa": {"highlights": ["First highlight", "Second highlight"]},
+            "highlights": ["First highlight", "Second highlight"],
         }
     }
     insights = extract_key_insights_from_result(data)

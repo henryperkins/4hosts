@@ -33,15 +33,6 @@ class ResultDeduplicator:
                 similarity_threshold = 0.8
         self.similarity_threshold = similarity_threshold
         self.provider_thresholds: Dict[str, float] = {"default": self.similarity_threshold}
-        exa_default = 0.85
-        exa_override = os.getenv("DEDUP_SIMILARITY_THRESH_EXA")
-        if exa_override is not None:
-            try:
-                exa_default = float(exa_override)
-            except Exception:
-                exa_default = 0.85
-        exa_clamped = max(0.0, min(1.0, exa_default))
-        self.provider_thresholds["exa"] = exa_clamped
 
     async def deduplicate_results(self, results: List[Any]) -> Dict[str, Any]:
         if not results:
@@ -211,9 +202,6 @@ class ResultDeduplicator:
     def _adaptive_threshold(result: ResultAdapter, reference: ResultAdapter) -> int:
         domain = result.domain or reference.domain
         result_type = result.get("result_type", reference.get("result_type", "web"))
-        provider = result.get("provider") or reference.get("provider")
-        if isinstance(provider, str) and provider.lower() == "exa":
-            return 6
         if result_type == "academic" or (domain and (domain.endswith(".edu") or domain.endswith(".gov"))):
             return 8
         if result_type in {"news", "blog"}:

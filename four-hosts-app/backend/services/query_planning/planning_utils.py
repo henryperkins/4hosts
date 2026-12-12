@@ -15,7 +15,6 @@ class CostMonitor:
         self.cost_per_call: Dict[str, Decimal] = {
             "google": Decimal("0.005"),
             "brave": Decimal("0.0"),
-            "exa": Decimal("0.005"),
         }
 
     async def track_search_cost(
